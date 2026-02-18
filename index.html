@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>High-Performance Air Canvas</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root {
+            --bg: #0f0f11;
+            --glass: rgba(30, 30, 30, 0.85); /* Slightly darker for better contrast */
+            --border: rgba(255, 255, 255, 0.15);
+            --accent: #3b82f6;
+            --danger: #ef4444;
+        }
+
+        body {
+            margin: 0;
+            background-color: var(--bg);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            overflow: hidden;
+            color: white;
+            user-select: none;
+        }
+
+        .container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            background: #000;
+        }
+
+        .input_video { display: none; }
+
+        .output_canvas {
+            position: absolute;
+            left: 0; top: 0;
+            width: 100%; height: 100%;
+            object-fit: cover;
+        }
+
+        /* --- UI Layer --- */
+        .ui-layer {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            z-index: 10;
+        }
+
+        .floating-toolbar {
+            margin-top: 20px;
+            background: var(--glass);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            padding: 10px 25px;
+            border-radius: 24px;
+            border: 1px solid var(--border);
+            display: flex;
+            align-items: center;
+            gap: 20px;
+            pointer-events: auto;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.6);
+            transition: all 0.2s ease;
+        }
+
+        .divider { width: 1px; height: 30px; background: rgba(255,255,255,0.2); }
+
+        /* Colors */
+        .color-group { display: flex; gap: 8px; }
+        .color-btn {
+            width: 32px; height: 32px;
+            border-radius: 50%;
+            border: 2px solid transparent;
+            cursor: pointer;
+            transition: transform 0.1s;
+        }
+        .color-btn.active { transform: scale(1.25); border-color: white; }
+
+        .c-red    { background: #ef4444; }
+        .c-orange { background: #f97316; }
+        .c-yellow { background: #eab308; }
+        .c-green  { background: #22c55e; }
+        .c-blue   { background: #3b82f6; }
+        .c-purple { background: #a855f7; }
+        .c-white  { background: #ffffff; }
+        .c-black  { background: #000000; border: 1px solid #555; }
+
+        /* Slider */
+        .slider-section {
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            width: 120px;
+        }
+        .slider-label { font-size: 10px; color: #ccc; letter-spacing: 1px; margin-bottom: 4px; font-weight: 700; }
+        
+        .slider-track {
+            position: relative; width: 100%; height: 6px;
+            background: rgba(255,255,255,0.2);
+            border-radius: 10px; overflow: hidden;
+        }
+        
+        .slider-fill {
+            height: 100%; background: var(--accent); width: 20%;
+            border-radius: 10px;
+        }
+
+        /* Action Buttons */
+        .action-btn {
+            background: rgba(255,255,255,0.1);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            width: 40px; height: 40px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 18px; color: white;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .action-btn.hover-state { background: rgba(255,255,255,0.3); }
+
+        .loader {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: #000; display: flex; flex-direction: column;
+            align-items: center; justify-content: center; z-index: 999;
+        }
+        
+        .status-pill {
+            margin-top: 15px; padding: 6px 16px;
+            background: rgba(0,0,0,0.6); border-radius: 20px;
+            border: 1px solid rgba(255,255,255,0.1);
+            font-size: 13px; color: #ddd;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="loader" id="loader">
+        <h2 style="color:white; font-weight:300;">Optimizing Engine...</h2>
+    </div>
+
+    <div class="container">
+        <video class="input_video"></video>
+        <canvas class="output_canvas" id="drawCanvas"></canvas>
+        
+        <div class="ui-layer">
+            <div class="floating-toolbar" id="toolbar">
+                <div class="color-group">
+                    <div class="color-btn c-red active" data-color="#ef4444"></div>
+                    <div class="color-btn c-orange" data-color="#f97316"></div>
+                    <div class="color-btn c-yellow" data-color="#eab308"></div>
+                    <div class="color-btn c-green" data-color="#22c55e"></div>
+                    <div class="color-btn c-blue" data-color="#3b82f6"></div>
+                    <div class="color-btn c-purple" data-color="#a855f7"></div>
+                    <div class="color-btn c-white" data-color="#ffffff"></div>
+                    <div class="color-btn c-black" data-color="#000000"></div>
+                </div>
+
+                <div class="divider"></div>
+
+                <div class="slider-section" id="sizeArea">
+                    <span class="slider-label">SIZE: <span id="sizeVal">10</span>px</span>
+                    <div class="slider-track">
+                        <div class="slider-fill" id="sliderFill"></div>
+                    </div>
+                </div>
+
+                <div class="divider"></div>
+
+                <div style="display:flex; gap:8px;">
+                    <div class="action-btn" id="btn-eraser" title="Eraser">🧽</div>
+                    <div class="action-btn" id="btn-save" title="Save" style="color:#3b82f6">💾</div>
+                    <div class="action-btn" id="btn-clear" title="Clear" style="color:#ef4444">🗑️</div>
+                </div>
+            </div>
+            
+            <div class="status-pill">
+                 ☝️ <b>Index:</b> Draw &nbsp; | &nbsp; ✌️ <b>Two Fingers:</b> Move
+            </div>
+        </div>
+    </div>
+
+<script>
+    const videoElement = document.getElementsByClassName('input_video')[0];
+    const canvasElement = document.getElementById('drawCanvas');
+    const ctx = canvasElement.getContext('2d', { alpha: false }); // Optimize for speed
+    const loader = document.getElementById('loader');
+
+    // UI Elements
+    const sliderArea = document.getElementById('sizeArea');
+    const sliderFill = document.getElementById('sliderFill');
+    const sizeVal = document.getElementById('sizeVal');
+    const colorBtns = document.querySelectorAll('.color-btn');
+
+    // Canvas Setup
+    canvasElement.width = window.innerWidth;
+    canvasElement.height = window.innerHeight;
+
+    const inkCanvas = document.createElement('canvas');
+    inkCanvas.width = canvasElement.width;
+    inkCanvas.height = canvasElement.height;
+    const inkCtx = inkCanvas.getContext('2d', { willReadFrequently: true });
+
+    // State
+    let state = {
+        color: '#ef4444',
+        mode: 'draw', 
+        size: 10,
+        isDrawing: false
+    };
+
+    let points = []; 
+    let currX = 0, currY = 0;
+    const TOOLBAR_ZONE = 100;
+
+    function onResults(results) {
+        if(loader.style.display !== 'none') loader.style.display = 'none';
+
+        // 1. Draw Video (Mirrored)
+        // Optimization: Use simple transform instead of save/restore stack if possible, but safe here.
+        ctx.save();
+        ctx.translate(canvasElement.width, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+        ctx.restore();
+
+        // 2. Overlay Ink
+        ctx.drawImage(inkCanvas, 0, 0);
+
+        // 3. Hand Tracking
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const landmarks = results.multiHandLandmarks[0];
+
+            let rawX = (1 - landmarks[8].x) * canvasElement.width;
+            let rawY = landmarks[8].y * canvasElement.height;
+
+            // Faster Smoothing (Less lag)
+            // Increased factor to 0.4 (was 0.3) -> faster response, less "drag"
+            currX += (rawX - currX) * 0.4; 
+            currY += (rawY - currY) * 0.4;
+
+            const indexUp = landmarks[8].y < landmarks[6].y;
+            const middleUp = landmarks[12].y < landmarks[10].y;
+            const inToolbar = currY < TOOLBAR_ZONE;
+
+            if (indexUp && middleUp) {
+                // HOVER
+                state.isDrawing = false;
+                points = [];
+                drawCursor(currX, currY, 'rgba(0, 255, 0, 0.5)', 25);
+                checkCollisions(currX, currY);
+
+            } else if (indexUp) {
+                // DRAW
+                state.isDrawing = true;
+
+                if (!inToolbar) {
+                    points.push({ x: currX, y: currY });
+                    if (points.length > 2) {
+                        drawSmoothCurve();
+                        points.shift(); // optimization: shift is faster than splice(0,1) here
+                    }
+                } else {
+                    points = [];
+                    checkCollisions(currX, currY);
+                }
+
+                // Cursor
+                const displayColor = state.mode === 'eraser' ? 'rgba(255,255,255,0.8)' : state.color;
+                const r = state.mode === 'eraser' ? 35 : Math.max(10, state.size/2 + 2);
+                drawCursor(currX, currY, displayColor, r);
+            
+            } else {
+                state.isDrawing = false;
+                points = [];
+            }
+        }
+    }
+
+    // Optimized Cursor Drawing
+    function drawCursor(x, y, color, radius) {
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, 2 * Math.PI);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = 'white';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+    }
+
+    function drawSmoothCurve() {
+        if (points.length < 3) return;
+        const p1 = points[0], p2 = points[1], p3 = points[2];
+        const mid1x = (p1.x + p2.x) / 2, mid1y = (p1.y + p2.y) / 2;
+        const mid2x = (p2.x + p3.x) / 2, mid2y = (p2.y + p3.y) / 2;
+
+        inkCtx.beginPath();
+        inkCtx.moveTo(mid1x, mid1y);
+        inkCtx.quadraticCurveTo(p2.x, p2.y, mid2x, mid2y);
+        inkCtx.lineCap = 'round';
+        inkCtx.lineJoin = 'round';
+
+        if (state.mode === 'eraser') {
+            inkCtx.globalCompositeOperation = 'destination-out';
+            inkCtx.lineWidth = 60;
+        } else {
+            inkCtx.globalCompositeOperation = 'source-over';
+            inkCtx.strokeStyle = state.color;
+            inkCtx.lineWidth = state.size;
+        }
+        inkCtx.stroke();
+        inkCtx.globalCompositeOperation = 'source-over';
+    }
+
+    // --- UI Logic ---
+    function checkCollisions(x, y) {
+        if (y > TOOLBAR_ZONE + 30) return; 
+
+        // Colors
+        colorBtns.forEach(btn => {
+            const rect = btn.getBoundingClientRect();
+            if(isInside(x, y, rect)) {
+                btn.style.transform = 'scale(1.3)'; 
+                setActiveColor(btn);
+            } else {
+                if(!btn.classList.contains('active')) btn.style.transform = 'scale(1)';
+            }
+        });
+
+        // Slider
+        const sRect = sliderArea.getBoundingClientRect();
+        if(isInside(x, y, sRect)) {
+            let percent = (x - sRect.left) / sRect.width;
+            percent = Math.max(0, Math.min(1, percent));
+            const newSize = Math.floor(5 + (percent * 45)); 
+            state.size = newSize;
+            sliderFill.style.width = (percent * 100) + '%';
+            sizeVal.innerText = newSize;
+        }
+
+        // Buttons
+        checkActionBtn('btn-eraser', x, y, () => state.mode = 'eraser');
+        checkActionBtn('btn-clear', x, y, () => inkCtx.clearRect(0,0, inkCanvas.width, inkCanvas.height));
+        checkActionBtn('btn-save', x, y, saveImage);
+    }
+
+    function isInside(x, y, rect) {
+        return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    }
+
+    function setActiveColor(btn) {
+        state.mode = 'draw';
+        state.color = btn.getAttribute('data-color');
+        colorBtns.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+    }
+
+    let btnTimers = {};
+    function checkActionBtn(id, x, y, action) {
+        const btn = document.getElementById(id);
+        const rect = btn.getBoundingClientRect();
+        if (isInside(x, y, rect)) {
+            btn.classList.add('hover-state');
+            if (!btnTimers[id]) {
+                action();
+                btnTimers[id] = setTimeout(() => btnTimers[id] = null, 800);
+            }
+        } else {
+            btn.classList.remove('hover-state');
+        }
+    }
+
+    function saveImage() {
+        const link = document.createElement('a');
+        link.download = 'air-canvas.png';
+        link.href = inkCanvas.toDataURL();
+        link.click();
+    }
+
+    // --- Optimized Init ---
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1, // 1 is balanced. 0 is fastest but less accurate.
+        minDetectionConfidence: 0.6, // Lower confidence slightly for faster tracking
+        minTrackingConfidence: 0.6
+    });
+    hands.onResults(onResults);
+
+    // Performance Hack: Process video at lower resolution (640x480)
+    // Display it at full screen. This creates a massive speed boost.
+    const camera = new Camera(videoElement, {
+        onFrame: async () => await hands.send({image: videoElement}),
+        width: 640,  // Process low res
+        height: 480
+    });
+    camera.start();
+
+    window.addEventListener('resize', () => {
+        canvasElement.width = window.innerWidth;
+        canvasElement.height = window.innerHeight;
+        inkCanvas.width = window.innerWidth;
+        inkCanvas.height = window.innerHeight;
+    });
+
+</script>
+</body>
+</html>
